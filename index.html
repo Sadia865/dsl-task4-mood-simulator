@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SENTIENCE: Emotion Adaptive AI</title>
+    <style>
+        :root {
+            --bg: #121212;
+            --primary: #00f3ff;
+            --accent: #ffffff;
+            --panel: rgba(255, 255, 255, 0.05);
+        }
+
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            overflow: hidden; background: var(--bg);
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
+            transition: background 1.5s ease;
+        }
+
+        #game-canvas { display: block; }
+
+        /* UI Overlays */
+        #hud {
+            position: absolute; top: 20px; left: 20px;
+            color: white; pointer-events: none;
+        }
+
+        .status-box {
+            background: var(--panel);
+            padding: 15px; border-radius: 12px;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,0.1);
+            min-width: 200px;
+        }
+
+        #emotion-tag {
+            font-weight: 800; letter-spacing: 2px;
+            text-transform: uppercase; font-size: 1.2rem;
+            transition: color 0.5s;
+        }
+
+        #ai-message {
+            position: absolute; bottom: 40px; width: 100%;
+            text-align: center; color: white;
+            font-style: italic; opacity: 0.8;
+            font-size: 1.1rem; transition: all 0.5s;
+        }
+
+        /* State Styles */
+        .state-calm { color: #00d1ff; text-shadow: 0 0 10px #00d1ff; }
+        .state-aggressive { color: #ff3e3e; text-shadow: 0 0 10px #ff3e3e; }
+        .state-confused { color: #d53cff; text-shadow: 0 0 10px #d53cff; }
+
+        #start-screen {
+            position: fixed; inset: 0; z-index: 100;
+            background: #000; display: flex;
+            flex-direction: column; justify-content: center; align-items: center;
+        }
+
+        button {
+            background: white; color: black; border: none;
+            padding: 15px 40px; font-size: 1rem; font-weight: bold;
+            cursor: pointer; border-radius: 50px;
+            transition: transform 0.2s;
+        }
+        button:hover { transform: scale(1.1); }
+    </style>
+</head>
+<body>
+
+    <div id="start-screen">
+        <h1 style="color: white; letter-spacing: 10px;">SENTIENCE</h1>
+        <p style="color: #666; margin-bottom: 30px;">THE GAME THAT FEELS YOU</p>
+        <button onclick="startGame()">INITIALIZE</button>
+    </div>
+
+    <div id="hud">
+        <div class="status-box">
+            <div style="font-size: 0.7rem; opacity: 0.6; margin-bottom: 4px;">SYSTEM_STATE</div>
+            <div id="emotion-tag" class="state-calm">Analyzing...</div>
+            <div id="score" style="margin-top: 10px; font-size: 1.5rem;">Score: 0</div>
+        </div>
+    </div>
+
+    <div id="ai-message">Move your cursor to begin synchronization.</div>
+
+    <canvas id="game-canvas"></canvas>
+
+    <script>
+        /**
+         * EMOTION ADAPTIVE ENGINE LOGIC
+         * 1. Track movement velocity and click frequency.
+         * 2. Heuristic: High frequency = Aggressive, Low = Calm, High direction change + low click = Confused.
+         * 3. Modify Game Loop parameters based on results.
+         */
+
+        const canvas = document.getElementById('game-canvas');
+        const ctx = canvas.getContext('2d');
+        const emotionTag = document.getElementById('emotion-tag');
+        const aiMsg = document.getElementById('ai-message');
+        const scoreEl = document.getElementById('score');
+
+        let score = 0;
+        let gameActive = false;
+        let player = { x: 0, y: 0, targetX: 0, targetY: 0, radius: 15 };
+        let collectibles = [];
+        let particles = [];
+
+        // Behavioral Tracking Variables
+        let clickCount = 0;
+        let moveDistance = 0;
+        let lastMoveTime = Date.now();
+        let directionChanges = 0;
+        let lastVelocity = { x: 0, y: 0 };
+
+        // Adaptive Settings
+        let settings = {
+            speed: 0.1,
+            color: '#00f3ff',
+            spawnRate: 0.02,
+            bg: '#121212'
+        };
+
+        // Initialize Audio Context (Web Audio API)
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playTone(freq, type = 'sine', duration = 0.1) {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.00001, audioCtx.currentTime + duration);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start(); osc.stop(audioCtx.currentTime + duration);
+        }
+
+        function startGame() {
+            document.getElementById('start-screen').style.display = 'none';
+            gameActive = true;
+            resize();
+            createCollectible();
+            requestAnimationFrame(update);
+        }
+
+        window.addEventListener('resize', resize);
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+
+        // Input Listeners
+        window.addEventListener('mousemove', (e) => {
+            const dx = e.clientX - player.targetX;
+            const dy = e.clientY - player.targetY;
+            moveDistance += Math.sqrt(dx*dx + dy*dy);
+            
+            // Check for sudden direction changes
+            if (Math.sign(dx) !== Math.sign(lastVelocity.x)) directionChanges++;
+            lastVelocity = { x: dx, y: dy };
+            
+            player.targetX = e.clientX;
+            player.targetY = e.clientY;
+            lastMoveTime = Date.now();
+        });
+
+        window.addEventListener('mousedown', () => {
+            clickCount++;
+            playTone(200, 'triangle', 0.05);
+        });
+
+        // AI Behavioral Analysis Logic
+        setInterval(() => {
+            if (!gameActive) return;
+
+            let state = "Calm";
+            let msg = "Everything is in balance.";
+
+            // Classification Logic
+            if (clickCount > 5 || moveDistance > 2000) {
+                state = "Aggressive";
+                msg = "You are moving with purpose. Danger increases.";
+                updateEnvironment('#2b0000', '#ff3e3e', 0.25, 'state-aggressive');
+            } else if (directionChanges > 15 && clickCount < 2) {
+                state = "Confused";
+                msg = "Your path is erratic. The world becomes unstable.";
+                updateEnvironment('#1a002b', '#d53cff', 0.15, 'state-confused');
+            } else {
+                state = "Calm";
+                msg = "Harmony detected. The flow slows down.";
+                updateEnvironment('#000d1a', '#00f3ff', 0.1, 'state-calm');
+            }
+
+            emotionTag.innerText = state;
+            aiMsg.innerText = msg;
+
+            // Reset trackers for next interval
+            clickCount = 0;
+            moveDistance = 0;
+            directionChanges = 0;
+        }, 3000);
+
+        function updateEnvironment(bgColor, accentColor, speed, cssClass) {
+            document.body.style.background = bgColor;
+            settings.color = accentColor;
+            settings.speed = speed;
+            emotionTag.className = cssClass;
+        }
+
+        function createCollectible() {
+            collectibles.push({
+                x: Math.random() * canvas.width,
+                y: Math.random() * canvas.height,
+                r: 10,
+                pulse: 0
+            });
+        }
+
+        function update() {
+            if (!gameActive) return;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Smooth move player
+            player.x += (player.targetX - player.x) * settings.speed;
+            player.y += (player.targetY - player.y) * settings.speed;
+
+            // Draw Player
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = settings.color;
+            ctx.fillStyle = settings.color;
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Handle Collectibles
+            for (let i = collectibles.length - 1; i >= 0; i--) {
+                let c = collectibles[i];
+                c.pulse += 0.1;
+                let size = c.r + Math.sin(c.pulse) * 3;
+
+                ctx.fillStyle = '#fff';
+                ctx.beginPath();
+                ctx.arc(c.x, c.y, size, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Collision Detection
+                let dist = Math.hypot(player.x - c.x, player.y - c.y);
+                if (dist < player.radius + c.r) {
+                    score += 10;
+                    scoreEl.innerText = `Score: ${score}`;
+                    playTone(400 + (score * 2), 'sine', 0.2);
+                    collectibles.splice(i, 1);
+                    createCollectible();
+                    if (Math.random() > 0.5) createCollectible(); // Multiply difficulty
+                }
+            }
+
+            requestAnimationFrame(update);
+        }
+    </script>
+</body>
+</html>
